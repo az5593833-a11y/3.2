@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>大口吃水果 - 嘴部交互系统</title>
+    <!-- 引入 MediaPipe Face Mesh -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            background: #000;
+            color: white;
+            font-family: 'PingFang SC', sans-serif;
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+
+        /* 视频背景：低透明度 */
+        #input_video {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            opacity: 0.4; /* 调节摄像头透明度 */
+            transform: scaleX(-1); /* 镜像处理 */
+        }
+
+        #game_canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+        }
+
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 100;
+            pointer-events: none;
+        }
+
+        .score-board {
+            font-size: 24px;
+            background: rgba(0,0,0,0.5);
+            padding: 10px 20px;
+            border-radius: 20px;
+            border: 1px solid #ffd700;
+        }
+
+        #start_btn {
+            position: absolute;
+            padding: 15px 40px;
+            font-size: 20px;
+            background: #ffd700;
+            color: #000;
+            border: none;
+            border-radius: 30px;
+            cursor: pointer;
+            z-index: 1000;
+            font-weight: bold;
+        }
+
+        /* 嘴巴瞄准器指示 */
+        #mouth_indicator {
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            border: 3px solid #00ffcc;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 20;
+            box-shadow: 0 0 15px #00ffcc;
+            display: none;
+        }
+        #mouth_indicator.open {
+            border-color: #ff3366;
+            box-shadow: 0 0 25px #ff3366;
+            transform: translate(-50%, -50%) scale(1.5);
+        }
+    </style>
+</head>
+<body>
+
+    <video id="input_video"></video>
+    <canvas id="game_canvas"></canvas>
+    <div id="mouth_indicator"></div>
+
+    <div id="ui">
+        <div class="score-board">得分: <span id="score">0</span></div>
+        <p style="font-size: 12px; color: #ccc;">提示：张开嘴巴“吃掉”经过中心圈的水果</p>
+    </div>
+
+    <button id="start_btn">开始体验</button>
+
+<script>
+/**
+ * 配置与变量
+ */
+const videoElement = document.getElementById('input_video');
+const canvasElement = document.getElementById('game_canvas');
+const canvasCtx = canvasElement.getContext('2d');
+const scoreElement = document.getElementById('score');
+const startBtn = document.getElementById('start_btn');
+const mouthIndicator = document.getElementById('mouth_indicator');
+
+let score = 0;
+let fruits = [];
+let mouthPos = { x: 0, y: 0 };
+let isMouthOpen = false;
+let gameRunning = false;
+
+const FRUIT_TYPES = ['🍎', '🍌', '🍇', '🍓', '🍑', '🍍', '🍉'];
+const MOUTH_OPEN_THRESHOLD = 0.045; // 张嘴判定阈值
+
+/**
+ * 水果类
+ */
+class Fruit {
+    constructor() {
+        this.x = Math.random() * canvasElement.width;
+        this.y = -50;
+        this.size = 50;
+        this.speed = 2 + Math.random() * 3;
+        this.emoji = FRUIT_TYPES[Math.floor(Math.random() * FRUIT_TYPES.length)];
+        this.id = Date.now() + Math.random();
+    }
+
+    update() {
+        this.y += this.speed;
+    }
+
+    draw() {
+        canvasCtx.font = `${this.size}px serif`;
+        canvasCtx.textAlign = "center";
+        canvasCtx.textBaseline = "middle";
+        canvasCtx.fillText(this.emoji, this.x, this.y);
+    }
+}
+
+/**
+ * 初始化 Face Mesh
+ */
+const faceMesh = new FaceMesh({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+});
+
+faceMesh.setOptions({
+    maxNumFaces: 1,
+    refineLandmarks: true,
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5
+});
+
+faceMesh.onResults(onResults);
+
+/**
+ * 核心识别逻辑
+ */
+function onResults(results) {
+    if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) {
+        mouthIndicator.style.display = 'none';
+        return;
+    }
+
+    const landmarks = results.multiFaceLandmarks[0];
+    
+    // 嘴巴关键点：13(上唇内边缘中心), 14(下唇内边缘中心)
+    const topLip = landmarks[13];
+    const bottomLip = landmarks[14];
+
+    // 计算张嘴距离
+    const mouthDist = Math.hypot(topLip.x - bottomLip.x, topLip.y - bottomLip.y);
+    isMouthOpen = mouthDist > MOUTH_OPEN_THRESHOLD;
+
+    // 获取嘴巴中心坐标 (需要映射到屏幕，且因为是镜像所以要反转X)
+    mouthPos.x = (1 - (topLip.x + bottomLip.x) / 2) * canvasElement.width;
+    mouthPos.y = ((topLip.y + bottomLip.y) / 2) * canvasElement.height;
+
+    // 更新指示器
+    mouthIndicator.style.display = 'block';
+    mouthIndicator.style.left = mouthPos.x + 'px';
+    mouthIndicator.style.top = mouthPos.y + 'px';
+    
+    if (isMouthOpen) {
+        mouthIndicator.classList.add('open');
+        checkCollision();
+    } else {
+        mouthIndicator.classList.remove('open');
+    }
+}
+
+/**
+ * 碰撞检测逻辑
+ */
+function checkCollision() {
+    for (let i = fruits.length - 1; i >= 0; i--) {
+        const f = fruits[i];
+        const dist = Math.hypot(f.x - mouthPos.x, f.y - mouthPos.y);
+        
+        // 如果距离嘴巴中心足够近
+        if (dist < 60) {
+            fruits.splice(i, 1);
+            score += 10;
+            scoreElement.innerText = score;
+            playEatEffect();
+        }
+    }
+}
+
+/**
+ * 游戏循环
+ */
+function gameLoop() {
+    if (!gameRunning) return;
+
+    canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+    // 随机生成水果
+    if (Math.random() < 0.03) {
+        fruits.push(new Fruit());
+    }
+
+    // 更新和绘制水果
+    for (let i = fruits.length - 1; i >= 0; i--) {
+        fruits[i].update();
+        fruits[i].draw();
+
+        // 移除屏幕外的水果
+        if (fruits[i].y > canvasElement.height + 50) {
+            fruits.splice(i, 1);
+        }
+    }
+
+    requestAnimationFrame(gameLoop);
+}
+
+// 模拟音效反馈
+function playEatEffect() {
+    if (window.navigator.vibrate) window.navigator.vibrate(50);
+}
+
+/**
+ * 启动逻辑
+ */
+startBtn.addEventListener('click', async () => {
+    startBtn.style.display = 'none';
+    gameRunning = true;
+    
+    // 初始化摄像头
+    const camera = new Camera(videoElement, {
+        onFrame: async () => {
+            await faceMesh.send({ image: videoElement });
+        },
+        width: 1280,
+        height: 720
+    });
+    
+    camera.start();
+    resize();
+    gameLoop();
+});
+
+function resize() {
+    canvasElement.width = window.innerWidth;
+    canvasElement.height = window.innerHeight;
+}
+
+window.addEventListener('resize', resize);
+resize();
+
+</script>
+</body>
+</html>
